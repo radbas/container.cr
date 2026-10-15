@@ -84,7 +84,7 @@ abstract class Radbas::Container
                 {% raise "[container:build] autowired #{resolved_dep} of #{entry} must not be abstract" if resolved_dep.abstract? %}
                 {% autowire = AUTOWIRE.any? { |name| resolved_dep.name.starts_with?(name) } %}
                 {% raise "[container:build] #{entry} uses #{resolved_dep} which is neither registered nor in autowire path" unless autowire %}
-                {% ENTRIES[resolved_dep] = {args: nil, factory: nil, public: false} %}
+                {% ENTRIES[resolved_dep] = {params: nil, factory: nil, public: false} %}
               {% else %}
                 {% new_arg[:id] = nil %}
               {% end %}
