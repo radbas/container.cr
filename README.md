@@ -70,6 +70,8 @@ app.run
 - Services are created lazily on the first `get` and then reused: every container instance holds one instance per service. Resolving is fiber-safe.
 - Registrations belong to the container class they are made in. A container inheriting from another container can use and override the registrations of its parent.
 - Constructor arguments with a default value are left alone when their type is neither registered nor autowired. Nilable arguments (`dep : Foo? = nil`) receive `Foo` if it is registered.
+- Generic services can be registered (`register(Repository(User))`); type vars in their constructor resolve to the actual types.
+- Services with multiple `initialize` overloads must be registered with a factory.
 - The container itself can be injected (`@container : MyContainer`), and `get(Radbas::Container)` returns the container itself.
 - Configuration errors (unresolvable types, missing registrations, abstract types without factory) are reported at compile time.
 - At runtime, `get` raises:

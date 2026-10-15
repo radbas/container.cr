@@ -17,6 +17,12 @@ class PrivateService; end
 
 module TestModule
   class AutoService; end
+
+  class RelativeService
+    getter auto
+
+    def initialize(@auto : AutoService); end
+  end
 end
 
 module OtherModule
@@ -113,6 +119,24 @@ class ContainerAwareService
   def initialize(@container : TestContainer); end
 end
 
+class Crate(T)
+  getter value : T
+
+  def initialize(@value : T); end
+end
+
+class CrateConsumer
+  getter crate
+
+  def initialize(@crate : Crate(Int32)); end
+end
+
+class NilParamService
+  getter name
+
+  def initialize(@name : String? = "default"); end
+end
+
 class CircularService; end
 
 class TestContainer < Radbas::Container
@@ -140,6 +164,11 @@ class TestContainer < Radbas::Container
   register(NilableService, public: true)
   register(ExternalNameService, params: {label: "external"}, public: true)
   register(ContainerAwareService, public: true)
+  register(TestModule::RelativeService, public: true)
+  register(Crate(Int32), params: {value: 1}, public: true)
+  register(Crate(PrivateService), public: true)
+  register(CrateConsumer, public: true)
+  register(NilParamService, params: {name: nil}, public: true)
   register(CircularService, factory: -> {
     get(CircularService)
   }, public: true)

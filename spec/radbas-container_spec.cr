@@ -128,6 +128,27 @@ describe Radbas::Container do
       container.get(ContainerAwareService).container.should be container
     end
 
+    it "resolves relative types from the namespace of the service" do
+      container = TestContainer.new
+      container.get(TestModule::RelativeService).auto.should be_a TestModule::AutoService
+    end
+
+    it "resolves generic services" do
+      container = TestContainer.new
+      container.get(Crate(Int32)).value.should eq 1
+      container.get(CrateConsumer).crate.should be container.get(Crate(Int32))
+    end
+
+    it "resolves type vars of generic services" do
+      container = TestContainer.new
+      container.get(Crate(PrivateService)).value.should be container.get(TestService).priv
+    end
+
+    it "passes explicit nil params" do
+      container = TestContainer.new
+      container.get(NilParamService).name.should be_nil
+    end
+
     it "should throw on subclass get" do
       expect_raises Radbas::Container::SubClassAccessException do
         container = TestContainer.new

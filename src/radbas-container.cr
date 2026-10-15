@@ -32,7 +32,7 @@ abstract class Radbas::Container
 
   # register a container entry
   private macro register(entry, params = nil, factory = nil, public = false)
-    {% raise "[container:register] #{entry} is not a valid path" unless entry.is_a?(Path) %}
+    {% raise "[container:register] #{entry} is not a valid path" unless entry.is_a?(Path) || entry.is_a?(Generic) %}
     {% resolved_entry = entry.resolve? %}
     {% raise "[container:register] #{entry} could not be resolved, did you require it?" unless resolved_entry %}
     {% raise "[container:register] params for #{resolved_entry} must be a named Tuple" if !params.nil? && !params.is_a?(NamedTupleLiteral) %}
@@ -51,7 +51,7 @@ abstract class Radbas::Container
     {% raise "[container:softmap] #{resolved_parent} must be abstract" unless resolved_parent.abstract? %}
     {% raise "[container:softmap] params for #{resolved_parent} must be a named Tuple" if !params.nil? && !params.is_a?(NamedTupleLiteral) %}
     {% ENTRIES[@type] = {} of Nil => Nil unless ENTRIES[@type] %}
-    {% for entry in resolved_parent.all_subclasses.select { |cls| cls.class? && !cls.abstract? } %}
+    {% for entry in resolved_parent.all_subclasses.select { |cls| cls.class? && !cls.abstract? && cls.type_vars.empty? } %}
       {% ENTRIES[@type][entry] = {params: params, factory: nil, public: public} unless ENTRIES[@type][entry] %}
     {% end %}
   end
@@ -92,11 +92,19 @@ abstract class Radbas::Container
       {% unless factory %}
 
         # use the constructor of the entry or its nearest ancestor
-        {% init_func = nil %}
+        {% init_type = nil %}
+        {% init_funcs = [] of Nil %}
         {% for type in [entry] + entry.ancestors %}
-          {% init_func = type.methods.find(&.name.==("initialize")) unless init_func %}
+          {% unless init_type %}
+            {% funcs = type.methods.select(&.name.==("initialize")) %}
+            {% unless funcs.empty? %}
+              {% init_type = type %}
+              {% init_funcs = funcs %}
+            {% end %}
+          {% end %}
         {% end %}
-        {% init_args = init_func ? init_func.args : [] of Nil %}
+        {% raise "[container:build] #{entry} has multiple constructors, register it with a factory" if init_funcs.size > 1 %}
+        {% init_args = init_funcs.empty? ? [] of Nil : init_funcs[0].args %}
 
         # every param must match a constructor argument
         {% if params %}
@@ -105,31 +113,65 @@ abstract class Radbas::Container
           {% end %}
         {% end %}
 
+        # type vars of a generic constructor type, e.g. T => Int32
+        {% type_vars = {} of Nil => Nil %}
+        {% if init_type && !init_type.type_vars.empty? %}
+          {% generic_type = parse_type("::" + init_type.name(generic_args: false).stringify).resolve %}
+          {% for name, index in generic_type.type_vars %}
+            {% type_vars[name.stringify] = init_type.type_vars[index] %}
+          {% end %}
+        {% end %}
+
+        # namespaces to resolve relative types from, outermost first
+        {% scopes = [] of Nil %}
+        {% if init_type %}
+          {% scope = "" %}
+          {% for part in init_type.name(generic_args: false).stringify.split("::") %}
+            {% scope = scope + "::" + part %}
+            {% scopes << scope %}
+          {% end %}
+        {% end %}
+
         # resolve a value for each constructor argument
         {% for arg in init_args %}
           {% has_default = !arg.default_value.is_a?(Nop) %}
+          {% has_value = false %}
           {% value = nil %}
 
-          {% if params && !params[arg.name].nil? %}
+          {% if params && params.keys.any?(&.==(arg.name)) %}
+            {% has_value = true %}
             {% value = params[arg.name] %}
           {% else %}
             {% restriction = arg.restriction %}
-            {% dep = nil %}
 
-            {% if restriction.is_a?(Path) %}
-              {% dep = restriction.resolve? %}
-              {% raise "[container:build] dependency #{restriction} of #{entry} could not be resolved, did you require it?" unless dep %}
-            {% elsif restriction.is_a?(Union) %}
-              # nilable dependency, e.g. `Foo?`
-              {% types = restriction.types.reject { |type| type.resolve? == Nil } %}
-              {% dep = types[0].resolve? if types.size == 1 && types[0].is_a?(Path) %}
+            # nilable dependency, e.g. `Foo?`
+            {% candidate = restriction %}
+            {% if restriction.is_a?(Union) %}
+              {% types = restriction.types.reject { |type| type.is_a?(Path) && type.resolve? == Nil } %}
+              {% candidate = types.size == 1 ? types[0] : nil %}
+            {% end %}
+
+            # resolve the type like the constructor would, innermost namespace wins
+            {% dep = nil %}
+            {% if candidate.is_a?(Path) && candidate.names.size == 1 && type_vars[candidate.names[0].stringify] %}
+              {% dep = type_vars[candidate.names[0].stringify] %}
+            {% elsif candidate.is_a?(Path) || candidate.is_a?(Generic) %}
+              {% dep = candidate.resolve? %}
+              {% if candidate.is_a?(Path) && !candidate.global? %}
+                {% for scope in scopes %}
+                  {% scoped = parse_type(scope + "::" + candidate.stringify).resolve? %}
+                  {% dep = scoped if scoped %}
+                {% end %}
+              {% end %}
             {% end %}
 
             {% if dep && @type <= dep %}
               # inject the container itself
+              {% has_value = true %}
               {% value = "self".id %}
             {% elsif dep && (entries[dep] || inherited_entries[dep]) %}
               # inject a registered entry
+              {% has_value = true %}
               {% value = "_#{dep.name.gsub(/[^\w]/, "_").id}".id %}
             {% elsif has_default %}
               # leave the default value to the constructor
@@ -140,14 +182,17 @@ abstract class Radbas::Container
               {% autowire = namespaces.any? { |namespace| dep_name == namespace || dep_name.starts_with?(namespace + "::") } %}
               {% raise "[container:build] #{entry} uses #{dep} which is neither registered nor in autowire path" unless autowire %}
               {% entries[dep] = {params: nil, factory: nil, public: false} %}
+              {% has_value = true %}
               {% value = "_#{dep.name.gsub(/[^\w]/, "_").id}".id %}
+            {% elsif candidate %}
+              {% raise "[container:build] dependency #{restriction} of #{entry} could not be resolved, did you require it?" %}
             {% else %}
               {% raise "[container:build] unable to resolve param < #{arg.name} : #{restriction} > for #{entry}" %}
             {% end %}
           {% end %}
 
           # arguments without value keep their default
-          {% new_args << "#{arg.name}: #{value}".id unless value.nil? %}
+          {% new_args << "#{arg.name}: #{value}".id if has_value %}
         {% end %}
       {% end %}
 
@@ -158,10 +203,8 @@ abstract class Radbas::Container
       @{{ entry_name.id }}_resolving = false
 
       # lazily create the instance once, other fibers wait for it
+      # always locked, so threads never see a partially published instance
       private def {{ entry_name.id }} : {{ entry.id }}
-        if entry = @{{ entry_name.id }}
-          return entry
-        end
         @__mutex.synchronize do
           if entry = @{{ entry_name.id }}
             return entry
