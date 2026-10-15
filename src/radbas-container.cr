@@ -1,24 +1,28 @@
 abstract class Radbas::Container
-  VERSION = "0.3.1"
+  VERSION = "0.4.0"
 
   class CircularReferenceException < ::RuntimeError; end
 
   class SubClassAccessException < ::RuntimeError; end
 
-  private AUTOWIRE = [] of Nil
+  # registrations, keyed by container type
+  private AUTOWIRE = {} of Nil => Nil
   private ENTRIES  = {} of Nil => Nil
 
-  def get(id : Container.class) : Container
+  @__mutex = Mutex.new(:reentrant)
+
+  def get(id : Container.class) : self
     self
   end
 
   # register autowire namespaces
   private macro autowire(*namespaces)
+    {% AUTOWIRE[@type] = [] of Nil unless AUTOWIRE[@type] %}
     {% for ns in namespaces %}
       {% raise "[container:autowire] #{ns} is not a valid path" unless ns.is_a?(Path) %}
       {% resolved_namespace = ns.resolve? %}
       {% raise "[container:autowire] #{ns} could not be resolved, did you require it?" unless resolved_namespace %}
-      {% AUTOWIRE << resolved_namespace.name.stringify %}
+      {% AUTOWIRE[@type] << resolved_namespace.name.stringify %}
     {% end %}
   end
 
@@ -28,9 +32,11 @@ abstract class Radbas::Container
     {% resolved_entry = entry.resolve? %}
     {% raise "[container:register] #{entry} could not be resolved, did you require it?" unless resolved_entry %}
     {% raise "[container:register] params for #{resolved_entry} must be a named Tuple" if !params.nil? && !params.is_a?(NamedTupleLiteral) %}
+    {% raise "[container:register] #{resolved_entry} can not have both params and factory" if !params.nil? && !factory.nil? %}
     {% raise "[container:register] abstract #{resolved_entry} must be registered with a factory" if resolved_entry.abstract? && factory.nil? %}
     {% raise "[container:register] factory for #{resolved_entry} must be a valid call or proc" if !factory.nil? && !(factory.is_a?(Call) || factory.is_a?(ProcLiteral)) %}
-    {% ENTRIES[resolved_entry] = {params: params, factory: factory, public: public} %}
+    {% ENTRIES[@type] = {} of Nil => Nil unless ENTRIES[@type] %}
+    {% ENTRIES[@type][resolved_entry] = {params: params, factory: factory, public: public} %}
   end
 
   # register all children of an abstract parent class
@@ -40,96 +46,126 @@ abstract class Radbas::Container
     {% raise "[container:softmap] #{parent} could not be resolved, did you require it?" unless resolved_parent %}
     {% raise "[container:softmap] #{resolved_parent} must be abstract" unless resolved_parent.abstract? %}
     {% raise "[container:softmap] params for #{resolved_parent} must be a named Tuple" if !params.nil? && !params.is_a?(NamedTupleLiteral) %}
+    {% ENTRIES[@type] = {} of Nil => Nil unless ENTRIES[@type] %}
     {% for entry in resolved_parent.all_subclasses.select { |cls| cls.class? && !cls.abstract? } %}
-      {% ENTRIES[entry] = {params: params, factory: nil, public: public} unless ENTRIES[entry] %}
+      {% ENTRIES[@type][entry] = {params: params, factory: nil, public: public} unless ENTRIES[@type][entry] %}
     {% end %}
   end
 
-  # build container entries
-  private macro finished
+  macro inherited
+    macro finished
+      __build
+    end
+  end
 
-    {% for entry, config in ENTRIES %}
+  # build entries of the current container
+  private macro __build
+    {% ENTRIES[@type] = {} of Nil => Nil unless ENTRIES[@type] %}
+    {% entries = ENTRIES[@type] %}
+
+    # entries and autowire namespaces of parent containers
+    {% inherited_entries = {} of Nil => Nil %}
+    {% namespaces = AUTOWIRE[@type] || [] of Nil %}
+    {% for ancestor in @type.ancestors %}
+      {% if ENTRIES[ancestor] %}
+        {% for entry, config in ENTRIES[ancestor] %}
+          {% inherited_entries[entry] = config unless inherited_entries[entry] %}
+        {% end %}
+      {% end %}
+      {% namespaces += AUTOWIRE[ancestor] if AUTOWIRE[ancestor] %}
+    {% end %}
+
+    {% for entry, config in entries %}
 
       {% params = config[:params] %}
       {% factory = config[:factory] %}
       {% public = config[:public] %}
 
-      {% new_args = [] of Nop %}
+      {% new_args = [] of Nil %}
 
       {% unless factory %}
 
-        {% init_func = entry.methods.find(&.name.==("initialize")) %}
-        {% init_args = init_func ? init_func.args : [] of Nop %}
+        {% init_func = nil %}
+        {% for type in [entry] + entry.ancestors %}
+          {% init_func = type.methods.find(&.name.==("initialize")) unless init_func %}
+        {% end %}
+        {% init_args = init_func ? init_func.args : [] of Nil %}
+
+        {% if params %}
+          {% for key in params.keys %}
+            {% raise "[container:build] unknown param #{key} for #{entry}" unless init_args.any?(&.name.==(key)) %}
+          {% end %}
+        {% end %}
 
         {% for arg in init_args %}
-          {%
-            new_arg = {
-              name:  arg.name,
-              id:    arg.restriction,
-              value: arg.default_value,
-            }
-          %}
-          {% unless (config_arg = params ? params[arg.name] : nil).nil? %}
-            {% new_arg[:id] = nil %}
-            {% new_arg[:value] = config_arg %}
-          {% end %}
+          {% has_default = !arg.default_value.is_a?(Nop) %}
+          {% value = nil %}
 
-          {% if new_arg[:id] %}
-            {% raise "[container:build] dependency #{new_arg[:id]} of #{entry} is not a valid path" unless new_arg[:id].is_a?(Path) %}
-            {% resolved_dep = new_arg[:id].resolve? %}
-            {% raise "[container:build] dependency #{new_arg[:id]} of #{entry} could not be resolved, did you require it?" unless resolved_dep %}
-            {% new_arg[:id] = resolved_dep %}
-            {% unless ENTRIES[resolved_dep] %}
-              {% if new_arg[:value].nil? %}
-                {% raise "[container:build] autowired #{resolved_dep} of #{entry} must not be abstract" if resolved_dep.abstract? %}
-                {% autowire = AUTOWIRE.any? { |name| resolved_dep.name.starts_with?(name) } %}
-                {% raise "[container:build] #{entry} uses #{resolved_dep} which is neither registered nor in autowire path" unless autowire %}
-                {% ENTRIES[resolved_dep] = {params: nil, factory: nil, public: false} %}
-              {% else %}
-                {% new_arg[:id] = nil %}
-              {% end %}
+          {% if params && !params[arg.name].nil? %}
+            {% value = params[arg.name] %}
+          {% else %}
+            {% restriction = arg.restriction %}
+            {% dep = nil %}
+
+            {% if restriction.is_a?(Path) %}
+              {% dep = restriction.resolve? %}
+              {% raise "[container:build] dependency #{restriction} of #{entry} could not be resolved, did you require it?" unless dep %}
+            {% elsif restriction.is_a?(Union) %}
+              # nilable dependency, e.g. `Foo?`
+              {% types = restriction.types.reject { |type| type.resolve? == Nil } %}
+              {% dep = types[0].resolve? if types.size == 1 && types[0].is_a?(Path) %}
             {% end %}
-          {% elsif new_arg[:value].nil? %}
-            {% raise "[container:build] unable to resolve param < #{new_arg[:name]} : #{new_arg[:id]} > for #{entry}" %}
+
+            {% if dep && @type <= dep %}
+              {% value = "self".id %}
+            {% elsif dep && (entries[dep] || inherited_entries[dep]) %}
+              {% value = "_#{dep.name.gsub(/[^\w]/, "_").id}".id %}
+            {% elsif has_default %}
+              # leave the default value to the constructor
+            {% elsif dep %}
+              {% raise "[container:build] autowired #{dep} of #{entry} must not be abstract" if dep.abstract? %}
+              {% dep_name = dep.name.stringify %}
+              {% autowire = namespaces.any? { |namespace| dep_name == namespace || dep_name.starts_with?(namespace + "::") } %}
+              {% raise "[container:build] #{entry} uses #{dep} which is neither registered nor in autowire path" unless autowire %}
+              {% entries[dep] = {params: nil, factory: nil, public: false} %}
+              {% value = "_#{dep.name.gsub(/[^\w]/, "_").id}".id %}
+            {% else %}
+              {% raise "[container:build] unable to resolve param < #{arg.name} : #{restriction} > for #{entry}" %}
+            {% end %}
           {% end %}
 
-          {% new_args << new_arg %}
+          {% new_args << "#{arg.name}: #{value}".id unless value.nil? %}
         {% end %}
       {% end %}
 
       {% entry_name = "_#{entry.name.gsub(/[^\w]/, "_").id}" %}
 
+      @{{entry_name.id}} : {{entry.id}}?
       @{{entry_name.id}}_resolving = false
-      private getter {{entry_name.id}} : {{entry.id}} {
-        begin
+
+      private def {{entry_name.id}} : {{entry.id}}
+        if entry = @{{entry_name.id}}
+          return entry
+        end
+        @__mutex.synchronize do
+          if entry = @{{entry_name.id}}
+            return entry
+          end
           raise CircularReferenceException.new "[container:get] circular reference detected for {{entry.id}}" if @{{entry_name.id}}_resolving
           @{{entry_name.id}}_resolving = true
-          {% if factory %}
+          begin
             {% if factory.is_a?(ProcLiteral) %}
-              entry = {{factory.id}}.call
+              @{{entry_name.id}} = {{factory.id}}.call
+            {% elsif factory %}
+              @{{entry_name.id}} = {{factory.id}}
             {% else %}
-              entry = {{factory.id}}
+              @{{entry_name.id}} = {{entry.id}}.new({{new_args.splat}})
             {% end %}
-          {% elsif new_args.empty? %}
-            entry = {{entry.id}}.new
-          {% else %}
-            init_params = {
-              {% for arg in new_args %}
-                {% if arg[:id] %}
-                  {% get_name = "_#{arg[:id].name.gsub(/[^\w]/, "_").id}" %}
-                  {{arg[:name].id}} = {{get_name.id}},
-                {% else %}
-                  {{arg[:name].id}} = {{arg[:value]}},
-                {% end %}
-              {% end %}
-            }
-            entry = {{entry.id}}.new(*init_params)
-          {% end %}
-        ensure
-          @{{entry_name.id}}_resolving = false
+          ensure
+            @{{entry_name.id}}_resolving = false
+          end
         end
-        entry
-      }
+      end
 
       {% unless public %} protected {% end %} def get(id : {{entry.id}}.class) : {{entry.id}}
         raise SubClassAccessException.new "[container:get] trying to get {{entry.id}} with subclass #{id}, did you forget to register it?" unless id == {{entry.id}}
@@ -137,7 +173,5 @@ abstract class Radbas::Container
       end
 
     {% end %}
-    {% AUTOWIRE.clear %}
-    {% ENTRIES.clear %}
   end
 end

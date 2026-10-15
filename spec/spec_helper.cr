@@ -78,6 +78,41 @@ class FlakyService
   class_property attempts = 0
 end
 
+class SlowService; end
+
+class ConstantDefaultService
+  DEFAULT = 5
+
+  getter value
+
+  def initialize(@value : Int32 = DEFAULT); end
+end
+
+class InheritedService < ParamService; end
+
+class UnregisteredService; end
+
+class NilableService
+  getter priv, missing
+
+  def initialize(
+    @priv : PrivateService? = nil,
+    @missing : UnregisteredService? = nil,
+  ); end
+end
+
+class ExternalNameService
+  getter dep, name
+
+  def initialize(dependency @dep : PrivateService, label @name : String); end
+end
+
+class ContainerAwareService
+  getter container
+
+  def initialize(@container : TestContainer); end
+end
+
 class CircularService; end
 
 class TestContainer < Radbas::Container
@@ -96,7 +131,31 @@ class TestContainer < Radbas::Container
     raise "flaky" if FlakyService.attempts == 1
     FlakyService.new
   }, public: true)
+  register(SlowService, factory: -> {
+    sleep 10.milliseconds
+    SlowService.new
+  }, public: true)
+  register(ConstantDefaultService, public: true)
+  register(InheritedService, public: true)
+  register(NilableService, public: true)
+  register(ExternalNameService, params: {label: "external"}, public: true)
+  register(ContainerAwareService, public: true)
   register(CircularService, factory: -> {
     get(CircularService)
   }, public: true)
+end
+
+class OtherContainer < Radbas::Container
+  register(ConfigService, params: {name: "other"}, public: true)
+end
+
+class ChildService
+  getter priv
+
+  def initialize(@priv : PrivateService); end
+end
+
+class ChildContainer < TestContainer
+  register(ConfigService, params: {name: "child"}, public: true)
+  register(ChildService, public: true)
 end

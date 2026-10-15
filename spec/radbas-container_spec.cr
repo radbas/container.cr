@@ -84,6 +84,50 @@ describe Radbas::Container do
       container.get(FlakyService).should be_a FlakyService
     end
 
+    it "resolves concurrent gets to the same instance" do
+      container = TestContainer.new
+      channel = Channel(SlowService | Exception).new
+      2.times do
+        spawn do
+          channel.send container.get(SlowService)
+        rescue ex
+          channel.send ex
+        end
+      end
+      first, second = channel.receive, channel.receive
+      first.should be_a SlowService
+      first.should be second
+    end
+
+    it "evaluates default values in the scope of the service" do
+      container = TestContainer.new
+      container.get(ConstantDefaultService).value.should eq 5
+    end
+
+    it "uses an inherited constructor" do
+      container = TestContainer.new
+      container.get(InheritedService).dep.should be container.get(TestService).priv
+    end
+
+    it "injects nilable dependencies when registered" do
+      container = TestContainer.new
+      service = container.get(NilableService)
+      service.priv.should be container.get(TestService).priv
+      service.missing.should be_nil
+    end
+
+    it "uses external argument names" do
+      container = TestContainer.new
+      service = container.get(ExternalNameService)
+      service.dep.should be container.get(TestService).priv
+      service.name.should eq "external"
+    end
+
+    it "injects the container itself" do
+      container = TestContainer.new
+      container.get(ContainerAwareService).container.should be container
+    end
+
     it "should throw on subclass get" do
       expect_raises Radbas::Container::SubClassAccessException do
         container = TestContainer.new
@@ -96,6 +140,22 @@ describe Radbas::Container do
         container = TestContainer.new
         container.get(CircularService)
       end
+    end
+  end
+
+  describe "multiple containers" do
+    it "keeps registrations per container" do
+      TestContainer.new.get(ConfigService).name.should eq "test"
+      OtherContainer.new.get(ConfigService).name.should eq "other"
+    end
+
+    it "resolves parent registrations in a child container" do
+      container = ChildContainer.new
+      container.get(ChildService).priv.should be container.get(TestService).priv
+    end
+
+    it "overrides parent registrations in a child container" do
+      ChildContainer.new.get(ConfigService).name.should eq "child"
     end
   end
 end
