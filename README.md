@@ -1,5 +1,7 @@
 # Container.cr
 
+[![CI](https://github.com/radbas/container.cr/actions/workflows/ci.yml/badge.svg)](https://github.com/radbas/container.cr/actions/workflows/ci.yml)
+
 Simple and small DI Container.
 
 ## Installation
@@ -10,6 +12,7 @@ Simple and small DI Container.
    dependencies:
      radbas-container:
        github: radbas/container.cr
+       version: ~> 0.3
    ```
 
 2. Run `shards install`
@@ -23,12 +26,11 @@ require "radbas-container"
 
 class MyService
   def initialize(
-    @dep: DependencyService
+    @dep : DependencyService,
   ); end
 end
 
 class MyContainer < Radbas::Container
-
   # autowire does let you register namespaces
   # from which classes get resolved automatically
   autowire(MyApp, CustomNamespace)
@@ -40,14 +42,13 @@ class MyContainer < Radbas::Container
   register(DependencyService)
 
   # a factory can be used for setup
-  register(MyService, factory: ->{
-
+  register(MyService, factory: -> {
     # you can call get inside a factory to resolve dependencies
     MyService.new(get(DependencyService))
   }, public: true)
 
-   # params can be used to configure constructor params
-  register(MyService, params: { dep: get(DependencyService) })
+  # or: params can be used to configure constructor params
+  # register(MyService, params: {dep: get(DependencyService)})
 end
 ```
 
@@ -64,9 +65,28 @@ app.run
 # ...
 ```
 
+### Behaviour
+
+- Services are created lazily on the first `get` and then reused: every container instance holds one instance per service.
+- Constructor arguments with a default value are left alone when their type is neither registered nor autowired.
+- `get(Radbas::Container)` returns the container itself.
+- Configuration errors (unresolvable types, missing registrations, abstract types without factory) are reported at compile time.
+- At runtime, `get` raises:
+  - `Radbas::Container::CircularReferenceException` when a service depends on itself (directly or indirectly)
+  - `Radbas::Container::SubClassAccessException` when called with an unregistered subclass of a registered service
+
+## Development
+
+```sh
+shards install
+crystal spec
+crystal tool format --check
+bin/ameba
+```
+
 ## Contributing
 
-1. Fork it (<https://github.com/radbas/container/fork>)
+1. Fork it (<https://github.com/radbas/container.cr/fork>)
 2. Create your feature branch (`git checkout -b my-new-feature`)
 3. Commit your changes (`git commit -am 'Add some feature'`)
 4. Push to the branch (`git push origin my-new-feature`)
