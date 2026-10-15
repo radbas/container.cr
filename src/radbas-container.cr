@@ -140,36 +140,36 @@ abstract class Radbas::Container
 
       {% entry_name = "_#{entry.name.gsub(/[^\w]/, "_").id}" %}
 
-      @{{entry_name.id}} : {{entry.id}}?
-      @{{entry_name.id}}_resolving = false
+      @{{ entry_name.id }} : {{ entry.id }}?
+      @{{ entry_name.id }}_resolving = false
 
-      private def {{entry_name.id}} : {{entry.id}}
-        if entry = @{{entry_name.id}}
+      private def {{ entry_name.id }} : {{ entry.id }}
+        if entry = @{{ entry_name.id }}
           return entry
         end
         @__mutex.synchronize do
-          if entry = @{{entry_name.id}}
+          if entry = @{{ entry_name.id }}
             return entry
           end
-          raise CircularReferenceException.new "[container:get] circular reference detected for {{entry.id}}" if @{{entry_name.id}}_resolving
-          @{{entry_name.id}}_resolving = true
+          raise CircularReferenceException.new "[container:get] circular reference detected for {{ entry.id }}" if @{{ entry_name.id }}_resolving
+          @{{ entry_name.id }}_resolving = true
           begin
             {% if factory.is_a?(ProcLiteral) %}
-              @{{entry_name.id}} = {{factory.id}}.call
+              @{{ entry_name.id }} = {{ factory.id }}.call
             {% elsif factory %}
-              @{{entry_name.id}} = {{factory.id}}
+              @{{ entry_name.id }} = {{ factory.id }}
             {% else %}
-              @{{entry_name.id}} = {{entry.id}}.new({{new_args.splat}})
+              @{{ entry_name.id }} = {{ entry.id }}.new({{ new_args.splat }})
             {% end %}
           ensure
-            @{{entry_name.id}}_resolving = false
+            @{{ entry_name.id }}_resolving = false
           end
         end
       end
 
-      {% unless public %} protected {% end %} def get(id : {{entry.id}}.class) : {{entry.id}}
-        raise SubClassAccessException.new "[container:get] trying to get {{entry.id}} with subclass #{id}, did you forget to register it?" unless id == {{entry.id}}
-        {{entry_name.id}}
+      {% unless public %} protected {% end %} def get(id : {{ entry.id }}.class) : {{ entry.id }}
+        raise SubClassAccessException.new "[container:get] trying to get {{ entry.id }} with subclass #{id}, did you forget to register it?" unless id == {{ entry.id }}
+        {{ entry_name.id }}
       end
 
     {% end %}

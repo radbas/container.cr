@@ -80,6 +80,7 @@ app.run
 
 ```sh
 shards install
+mkdir -p bin && crystal build -o bin/ameba lib/ameba/bin/ameba.cr
 crystal spec
 crystal tool format --check
 bin/ameba

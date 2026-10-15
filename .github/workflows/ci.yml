@@ -15,6 +15,7 @@ jobs:
         with:
           crystal: latest
       - run: shards install
+      - run: mkdir -p bin && crystal build -o bin/ameba lib/ameba/bin/ameba.cr
       - run: crystal tool format --check
       - run: bin/ameba
 
