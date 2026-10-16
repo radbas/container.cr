@@ -1,0 +1,7 @@
+Globs:
+  - "**/*.cr"
+  - "!lib"
+
+# fixtures that are expected to fail compilation
+Excluded:
+  - spec/compile_errors/*.cr

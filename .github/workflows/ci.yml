@@ -31,3 +31,4 @@ jobs:
         with:
           crystal: ${{ matrix.crystal }}
       - run: crystal spec
+      - run: crystal spec -Dpreview_mt

@@ -139,6 +139,26 @@ end
 
 class CircularService; end
 
+module Collision
+  class Service; end
+end
+
+class Collision__Service; end # ameba:disable Naming/TypeNames
+
+class SplatService
+  getter size : Int32
+
+  def initialize(*tags)
+    @size = tags.size
+  end
+end
+
+class NamedOnlyService
+  getter priv
+
+  def initialize(*, @priv : PrivateService); end
+end
+
 class TestContainer < Radbas::Container
   autowire(TestModule, OtherModule)
   register(TestService, public: true)
@@ -149,7 +169,7 @@ class TestContainer < Radbas::Container
   register(CallFactoryService, factory: CallFactoryService.new("call"), public: true)
   register(ProcFactoryService, factory: -> { ProcFactoryService.new("proc") }, public: true)
   register(AbstractService, factory: ConcreteService.new, public: true)
-  softmap(Handler, public: true)
+  register_subclasses(Handler, public: true)
   register(FlakyService, factory: -> {
     FlakyService.attempts += 1
     raise "flaky" if FlakyService.attempts == 1
@@ -172,7 +192,14 @@ class TestContainer < Radbas::Container
   register(CircularService, factory: -> {
     get(CircularService)
   }, public: true)
+  register(Collision::Service, public: true)
+  register(Collision__Service, public: true)
+  register(SplatService, public: true)
+  register(NamedOnlyService, public: true)
 end
+
+# defined after the container, register_subclasses must still pick it up
+class LateHandler < Handler; end
 
 class OtherContainer < Radbas::Container
   register(ConfigService, params: {name: "other"}, public: true)

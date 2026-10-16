@@ -12,7 +12,7 @@ Simple and small DI Container.
    dependencies:
      radbas-container:
        github: radbas/container.cr
-       version: ~> 0.4
+       version: ~> 1.0
    ```
 
 2. Run `shards install`
@@ -35,8 +35,8 @@ class MyContainer < Radbas::Container
   # from which classes get resolved automatically
   autowire(MyApp, CustomNamespace)
 
-  # softmap registers all subclasses of a given abstract class
-  softmap(MyAbstractClass, params: {}, public: false)
+  # register_subclasses registers all concrete subclasses of a given abstract class
+  register_subclasses(MyAbstractClass, public: false)
 
   # register a single service
   register(DependencyService)
@@ -71,12 +71,13 @@ app.run
 - Registrations belong to the container class they are made in. A container inheriting from another container can use and override the registrations of its parent.
 - Constructor arguments with a default value are left alone when their type is neither registered nor autowired. Nilable arguments (`dep : Foo? = nil`) receive `Foo` if it is registered.
 - Generic services can be registered (`register(Repository(User))`); type vars in their constructor resolve to the actual types.
-- Services with multiple `initialize` overloads must be registered with a factory.
+- Services with multiple `initialize` overloads, or with a typed splat argument (`*deps : Foo`), must be registered with a factory.
+- Structs can be registered, but `get` returns a copy of the cached value.
 - The container itself can be injected (`@container : MyContainer`), and `get(Radbas::Container)` returns the container itself.
-- Configuration errors (unresolvable types, missing registrations, abstract types without factory) are reported at compile time.
-- At runtime, `get` raises:
-  - `Radbas::Container::CircularReferenceException` when a service depends on itself (directly or indirectly)
-  - `Radbas::Container::SubClassAccessException` when called with an unregistered subclass of a registered service
+- Configuration errors (unresolvable types, missing registrations, abstract types without factory) are reported at compile time, as is calling `get` with a type that is not registered or not public.
+- At runtime, `get` raises a subclass of `Radbas::Container::Error`:
+  - `Radbas::Container::CircularDependencyError` when a service depends on itself (directly or indirectly)
+  - `Radbas::Container::SubclassAccessError` when called with an unregistered subclass of a registered service
 
 ## Development
 

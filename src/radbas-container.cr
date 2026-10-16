@@ -1,22 +1,74 @@
+# A small dependency injection container, wired at compile time.
+#
+# Extend `Radbas::Container` and register services in the class body:
+#
+# ```
+# class MyContainer < Radbas::Container
+#   # resolve every class inside these namespaces automatically
+#   autowire(MyApp, CustomNamespace)
+#
+#   # register all concrete subclasses of an abstract class
+#   register_subclasses(MyApp::Handler, public: true)
+#
+#   # register a single service, constructor dependencies are injected
+#   register(DependencyService)
+#
+#   # set constructor arguments explicitly, `get` resolves other entries
+#   register(MyService, params: {dep: get(DependencyService), name: "my"})
+#
+#   # or build the service yourself with a call or proc
+#   register(OtherService, factory: -> { OtherService.new(get(DependencyService)) })
+#
+#   # public entries can be fetched from outside the container
+#   register(MyApplication, public: true)
+# end
+#
+# MyContainer.new.get(MyApplication).run
+# ```
+#
+# Registration macros:
+#
+# - `register(Type, params: NamedTuple?, factory: Call | Proc?, public: Bool = false)` registers *Type*.
+#   *params* and *factory* are mutually exclusive, abstract types need a *factory*.
+# - `autowire(*namespaces)` lets dependencies inside the given namespaces be registered on first use.
+# - `register_subclasses(AbstractType, params: NamedTuple?, public: Bool = false)` registers every concrete,
+#   non-generic subclass of *AbstractType*. Explicit `register` calls take precedence.
+#
+# Services are created lazily on the first `get` and then cached, so every container
+# instance holds exactly one instance per service. Configuration errors are reported at compile time.
 abstract class Radbas::Container
-  VERSION = "0.4.0"
+  VERSION = "1.0.0"
 
-  # raised when a service depends on itself while being resolved
-  class CircularReferenceException < ::RuntimeError; end
+  # Base class of all errors raised by the container.
+  class Error < ::Exception; end
 
-  # raised when get is called with an unregistered subclass of a registered service
-  class SubClassAccessException < ::RuntimeError; end
+  # Raised when a service depends on itself while being resolved.
+  class CircularDependencyError < Error; end
+
+  # Raised when `get` is called with an unregistered subclass of a registered service.
+  class SubclassAccessError < Error; end
 
   # registrations, keyed by container type
-  private AUTOWIRE = {} of Nil => Nil
-  private ENTRIES  = {} of Nil => Nil
+  private AUTOWIRE   = {} of Nil => Nil
+  private ENTRIES    = {} of Nil => Nil
+  private SUBCLASSES = {} of Nil => Nil
+
+  # generated method names, keyed by entry type and shared by all containers
+  private NAMES = {} of Nil => Nil
 
   # guards service creation, reentrant so nested resolution in the same fiber works
   @__mutex = Mutex.new(:reentrant)
 
-  # the container itself can always be resolved
-  def get(id : Container.class) : self
-    self
+  # Returns the container itself when *id* is the container class or one of its ancestors.
+  #
+  # Registered services have their own, more specific overload. Any other type
+  # is reported at compile time.
+  def get(id : T.class) forall T
+    {% if @type <= T && T <= ::Radbas::Container %}
+      self
+    {% else %}
+      {% raise "[container:get] #{T} is not registered in #{@type}" %}
+    {% end %}
   end
 
   # register autowire namespaces
@@ -43,19 +95,18 @@ abstract class Radbas::Container
     {% ENTRIES[@type][resolved_entry] = {params: params, factory: factory, public: public} %}
   end
 
-  # register all children of an abstract parent class
-  private macro softmap(parent, params = nil, public = false)
-    {% raise "[container:softmap] #{parent} is not a valid path" unless parent.is_a?(Path) %}
+  # register all children of an abstract parent class, expanded in __build once all subclasses are known
+  private macro register_subclasses(parent, params = nil, public = false)
+    {% raise "[container:register_subclasses] #{parent} is not a valid path" unless parent.is_a?(Path) %}
     {% resolved_parent = parent.resolve? %}
-    {% raise "[container:softmap] #{parent} could not be resolved, did you require it?" unless resolved_parent %}
-    {% raise "[container:softmap] #{resolved_parent} must be abstract" unless resolved_parent.abstract? %}
-    {% raise "[container:softmap] params for #{resolved_parent} must be a named Tuple" if !params.nil? && !params.is_a?(NamedTupleLiteral) %}
-    {% ENTRIES[@type] = {} of Nil => Nil unless ENTRIES[@type] %}
-    {% for entry in resolved_parent.all_subclasses.select { |cls| cls.class? && !cls.abstract? && cls.type_vars.empty? } %}
-      {% ENTRIES[@type][entry] = {params: params, factory: nil, public: public} unless ENTRIES[@type][entry] %}
-    {% end %}
+    {% raise "[container:register_subclasses] #{parent} could not be resolved, did you require it?" unless resolved_parent %}
+    {% raise "[container:register_subclasses] #{resolved_parent} must be abstract" unless resolved_parent.abstract? %}
+    {% raise "[container:register_subclasses] params for #{resolved_parent} must be a named Tuple" if !params.nil? && !params.is_a?(NamedTupleLiteral) %}
+    {% SUBCLASSES[@type] = [] of Nil unless SUBCLASSES[@type] %}
+    {% SUBCLASSES[@type] << {parent: resolved_parent, params: params, public: public} %}
   end
 
+  # :nodoc:
   # build every container subclass once all types are known
   macro inherited
     macro finished
@@ -67,6 +118,13 @@ abstract class Radbas::Container
   private macro __build
     {% ENTRIES[@type] = {} of Nil => Nil unless ENTRIES[@type] %}
     {% entries = ENTRIES[@type] %}
+
+    # subclasses of registered abstract parents, explicit registrations win
+    {% for group in SUBCLASSES[@type] || [] of Nil %}
+      {% for entry in group[:parent].all_subclasses.select { |cls| cls.class? && !cls.abstract? && cls.type_vars.empty? } %}
+        {% entries[entry] = {params: group[:params], factory: nil, public: group[:public]} unless entries[entry] %}
+      {% end %}
+    {% end %}
 
     # entries and autowire namespaces of parent containers
     {% inherited_entries = {} of Nil => Nil %}
@@ -106,10 +164,14 @@ abstract class Radbas::Container
         {% raise "[container:build] #{entry} has multiple constructors, register it with a factory" if init_funcs.size > 1 %}
         {% init_args = init_funcs.empty? ? [] of Nil : init_funcs[0].args %}
 
+        # an untyped splat (or bare `*`) collects nothing, arguments after it are passed by name
+        {% splat_index = init_funcs.empty? ? nil : init_funcs[0].splat_index %}
+
         # every param must match a constructor argument
         {% if params %}
           {% for key in params.keys %}
             {% raise "[container:build] unknown param #{key} for #{entry}" unless init_args.any?(&.name.==(key)) %}
+            {% raise "[container:build] param #{key} of #{entry} is a splat, register it with a factory" if splat_index != nil && init_args[splat_index].name == key %}
           {% end %}
         {% end %}
 
@@ -133,12 +195,16 @@ abstract class Radbas::Container
         {% end %}
 
         # resolve a value for each constructor argument
-        {% for arg in init_args %}
+        {% for arg, arg_index in init_args %}
           {% has_default = !arg.default_value.is_a?(Nop) %}
           {% has_value = false %}
           {% value = nil %}
+          {% inject = nil %}
 
-          {% if params && params.keys.any?(&.==(arg.name)) %}
+          {% if arg_index == splat_index %}
+            # nothing to pass for the splat, a typed splat needs at least one value
+            {% raise "[container:build] #{entry} has a typed splat argument *#{arg.name}, register it with a factory" unless arg.restriction.is_a?(Nop) %}
+          {% elsif params && params.keys.any?(&.==(arg.name)) %}
             {% has_value = true %}
             {% value = params[arg.name] %}
           {% else %}
@@ -165,25 +231,23 @@ abstract class Radbas::Container
               {% end %}
             {% end %}
 
-            {% if dep && @type <= dep %}
+            {% if dep && dep <= ::Radbas::Container && @type <= dep %}
               # inject the container itself
               {% has_value = true %}
               {% value = "self".id %}
             {% elsif dep && (entries[dep] || inherited_entries[dep]) %}
               # inject a registered entry
-              {% has_value = true %}
-              {% value = "_#{dep.name.gsub(/[^\w]/, "_").id}".id %}
+              {% inject = dep %}
             {% elsif has_default %}
               # leave the default value to the constructor
             {% elsif dep %}
               # autowire the dependency if it is inside an autowire namespace
-              {% raise "[container:build] autowired #{dep} of #{entry} must not be abstract" if dep.abstract? %}
               {% dep_name = dep.name.stringify %}
               {% autowire = namespaces.any? { |namespace| dep_name == namespace || dep_name.starts_with?(namespace + "::") } %}
               {% raise "[container:build] #{entry} uses #{dep} which is neither registered nor in autowire path" unless autowire %}
+              {% raise "[container:build] autowired #{dep} of #{entry} must not be abstract" if dep.abstract? %}
               {% entries[dep] = {params: nil, factory: nil, public: false} %}
-              {% has_value = true %}
-              {% value = "_#{dep.name.gsub(/[^\w]/, "_").id}".id %}
+              {% inject = dep %}
             {% elsif candidate %}
               {% raise "[container:build] dependency #{restriction} of #{entry} could not be resolved, did you require it?" %}
             {% else %}
@@ -191,14 +255,22 @@ abstract class Radbas::Container
             {% end %}
           {% end %}
 
+          # an index keeps names unique, e.g. for Foo::Bar and Foo__Bar
+          {% if inject %}
+            {% NAMES[inject] = "__#{NAMES.size}_#{inject.name.gsub(/[^\w]/, "_").id}" unless NAMES[inject] %}
+            {% has_value = true %}
+            {% value = NAMES[inject].id %}
+          {% end %}
+
           # arguments without value keep their default
           {% new_args << "#{arg.name}: #{value}".id if has_value %}
         {% end %}
       {% end %}
 
-      {% entry_name = "_#{entry.name.gsub(/[^\w]/, "_").id}" %}
+      {% NAMES[entry] = "__#{NAMES.size}_#{entry.name.gsub(/[^\w]/, "_").id}" unless NAMES[entry] %}
+      {% entry_name = NAMES[entry] %}
 
-      # cached instance and circular reference flag
+      # cached instance and circular dependency flag
       @{{ entry_name.id }} : {{ entry.id }}?
       @{{ entry_name.id }}_resolving = false
 
@@ -209,7 +281,7 @@ abstract class Radbas::Container
           if entry = @{{ entry_name.id }}
             return entry
           end
-          raise CircularReferenceException.new "[container:get] circular reference detected for {{ entry.id }}" if @{{ entry_name.id }}_resolving
+          raise CircularDependencyError.new "[container:get] circular dependency detected for {{ entry.id }}" if @{{ entry_name.id }}_resolving
           @{{ entry_name.id }}_resolving = true
           begin
             {% if factory.is_a?(ProcLiteral) %}
@@ -227,7 +299,7 @@ abstract class Radbas::Container
 
       # get overload for the entry, protected unless registered as public
       {% unless public %} protected {% end %} def get(id : {{ entry.id }}.class) : {{ entry.id }}
-        raise SubClassAccessException.new "[container:get] trying to get {{ entry.id }} with subclass #{id}, did you forget to register it?" unless id == {{ entry.id }}
+        raise SubclassAccessError.new "[container:get] trying to get {{ entry.id }} with subclass #{id}, did you forget to register it?" unless id == {{ entry.id }}
         {{ entry_name.id }}
       end
 

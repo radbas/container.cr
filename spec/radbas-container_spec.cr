@@ -69,7 +69,7 @@ describe Radbas::Container do
       service.name.should eq "concrete"
     end
 
-    it "registers concrete subclasses via softmap" do
+    it "registers concrete subclasses via register_subclasses" do
       container = TestContainer.new
       container.get(FooHandler).should be_a FooHandler
       container.get(BarHandler).should be_a BarHandler
@@ -149,15 +149,34 @@ describe Radbas::Container do
       container.get(NilParamService).name.should be_nil
     end
 
+    it "registers subclasses defined after the container via register_subclasses" do
+      TestContainer.new.get(LateHandler).should be_a LateHandler
+    end
+
+    it "keeps entries with similar names apart" do
+      container = TestContainer.new
+      container.get(Collision::Service).should be_a Collision::Service
+      container.get(Collision__Service).should be_a Collision__Service
+    end
+
+    it "leaves untyped splat arguments empty" do
+      TestContainer.new.get(SplatService).size.should eq 0
+    end
+
+    it "injects named arguments after a bare splat" do
+      container = TestContainer.new
+      container.get(NamedOnlyService).priv.should be container.get(TestService).priv
+    end
+
     it "should throw on subclass get" do
-      expect_raises Radbas::Container::SubClassAccessException do
+      expect_raises Radbas::Container::SubclassAccessError do
         container = TestContainer.new
         container.get(SubService)
       end
     end
 
-    it "should throw on circular reference" do
-      expect_raises Radbas::Container::CircularReferenceException do
+    it "should throw on circular dependency" do
+      expect_raises Radbas::Container::CircularDependencyError do
         container = TestContainer.new
         container.get(CircularService)
       end
