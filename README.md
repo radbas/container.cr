@@ -65,7 +65,7 @@ app.run
 # ...
 ```
 
-### Behaviour
+### Behavior
 
 - Services are created lazily on the first `get` and then reused: every container instance holds one instance per service. Resolving is fiber-safe.
 - Creating services is guarded by one lock per container instance. A constructor or factory must not wait for another fiber that resolves from the same container, that would deadlock. Circular dependencies are detected within a single fiber.
