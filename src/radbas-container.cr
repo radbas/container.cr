@@ -37,7 +37,7 @@
 # Services are created lazily on the first `get` and then cached, so every container
 # instance holds exactly one instance per service. Configuration errors are reported at compile time.
 abstract class Radbas::Container
-  VERSION = "1.0.0"
+  VERSION = "1.0.1"
 
   # Base class of all errors raised by the container.
   class Error < ::Exception; end
