@@ -197,5 +197,50 @@ describe Radbas::Container do
     it "overrides parent registrations in a child container" do
       ChildContainer.new.get(ConfigService).name.should eq "child"
     end
+
+    it "keeps explicit parent registrations over register_subclasses in a child" do
+      LabeledChildContainer.new.get(LabeledHandler).label.should eq "parent"
+    end
+  end
+
+  describe "default values" do
+    it "are kept when the type is autowired before" do
+      container = AutowiredFirstContainer.new
+      container.get(DefaultLoggerService).logger.should_not be container.get(AutowiredLoggerService).logger
+    end
+
+    it "are kept when the type is autowired after" do
+      container = DefaultFirstContainer.new
+      container.get(DefaultLoggerService).logger.should_not be container.get(AutowiredLoggerService).logger
+    end
+
+    it "are replaced by registered entries" do
+      container = RegisteredLoggerContainer.new
+      container.get(DefaultLoggerService).logger.should be container.get(DefaultModule::Logger)
+    end
+  end
+
+  describe "generics and namespaces" do
+    it "resolves relative generic dependencies" do
+      container = GenericContainer.new
+      container.get(GenericModule::BoxConsumer).box.should be container.get(GenericModule::Box(GenericModule::Item))
+    end
+
+    it "resolves type vars inside generic dependencies" do
+      container = GenericContainer.new
+      container.get(GenericModule::Wrapper(GenericModule::Item)).box.should be container.get(GenericModule::Box(GenericModule::Item))
+    end
+
+    it "uses a constructor inherited from a generic ancestor" do
+      GenericContainer.new.get(GenericModule::ItemRepository).serializer.should be_a GenericModule::Item
+    end
+
+    it "registers concrete subclasses of a generic abstract parent" do
+      GenericContainer.new.get(GenericModule::StringHandler).should be_a GenericModule::StringHandler
+    end
+
+    it "prefers the innermost namespace for shadowed types" do
+      GenericContainer.new.get(ShadowModule::Services::UserService).database.should be_a ShadowModule::Services::Database
+    end
   end
 end

@@ -68,8 +68,9 @@ app.run
 ### Behaviour
 
 - Services are created lazily on the first `get` and then reused: every container instance holds one instance per service. Resolving is fiber-safe.
-- Registrations belong to the container class they are made in. A container inheriting from another container can use and override the registrations of its parent.
-- Constructor arguments with a default value are left alone when their type is neither registered nor autowired. Nilable arguments (`dep : Foo? = nil`) receive `Foo` if it is registered.
+- Creating services is guarded by one lock per container instance. A constructor or factory must not wait for another fiber that resolves from the same container, that would deadlock. Circular dependencies are detected within a single fiber.
+- Registrations belong to the container class they are made in. A container inheriting from another container can use and override the registrations of its parent. Explicit `register` calls, own or inherited, take precedence over `register_subclasses`.
+- Constructor arguments with a default value keep it unless their type is registered, autowiring never replaces a default. Nilable arguments (`dep : Foo? = nil`) receive `Foo` if it is registered.
 - Generic services can be registered (`register(Repository(User))`); type vars in their constructor resolve to the actual types.
 - Services with multiple `initialize` overloads, or with a typed splat argument (`*deps : Foo`), must be registered with a factory.
 - Structs can be registered, but `get` returns a copy of the cached value.

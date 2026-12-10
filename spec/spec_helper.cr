@@ -215,3 +215,115 @@ class ChildContainer < TestContainer
   register(ConfigService, params: {name: "child"}, public: true)
   register(ChildService, public: true)
 end
+
+# a parent's explicit registration beats a child's register_subclasses
+abstract class NamedHandler; end
+
+class LabeledHandler < NamedHandler
+  getter label
+
+  def initialize(@label : String); end
+end
+
+class LabeledParentContainer < Radbas::Container
+  register(LabeledHandler, params: {label: "parent"}, public: true)
+end
+
+class LabeledChildContainer < LabeledParentContainer
+  register_subclasses(NamedHandler, public: true)
+end
+
+# defaulted arguments keep their default even when the type is autowired elsewhere
+module DefaultModule
+  class Logger; end
+end
+
+class DefaultLoggerService
+  getter logger
+
+  def initialize(@logger : DefaultModule::Logger = DefaultModule::Logger.new); end
+end
+
+class AutowiredLoggerService
+  getter logger
+
+  def initialize(@logger : DefaultModule::Logger); end
+end
+
+class DefaultFirstContainer < Radbas::Container
+  autowire(DefaultModule)
+  register(DefaultLoggerService, public: true)
+  register(AutowiredLoggerService, public: true)
+end
+
+class AutowiredFirstContainer < Radbas::Container
+  autowire(DefaultModule)
+  register(AutowiredLoggerService, public: true)
+  register(DefaultLoggerService, public: true)
+end
+
+class RegisteredLoggerContainer < Radbas::Container
+  register(DefaultModule::Logger, public: true)
+  register(DefaultLoggerService, public: true)
+end
+
+# generics, inheritance and namespaces
+module GenericModule
+  class Box(T)
+    getter value : T
+
+    def initialize(@value : T); end
+  end
+
+  class Item; end
+
+  class BoxConsumer
+    getter box
+
+    def initialize(@box : Box(Item)); end
+  end
+
+  class Wrapper(T)
+    getter box
+
+    def initialize(@box : Box(T)); end
+  end
+
+  abstract class BaseRepository(T)
+    getter serializer
+
+    def initialize(@serializer : T); end
+  end
+
+  class ItemRepository < BaseRepository(Item); end
+
+  abstract class TypedHandler(T); end
+
+  class StringHandler < TypedHandler(String); end
+
+  class GenericHandler(T) < TypedHandler(T); end
+end
+
+module ShadowModule
+  class Database; end
+
+  module Services
+    class Database; end
+
+    class UserService
+      getter database
+
+      def initialize(@database : Database); end
+    end
+  end
+end
+
+class GenericContainer < Radbas::Container
+  autowire(GenericModule, ShadowModule)
+  register(GenericModule::Box(GenericModule::Item), public: true)
+  register(GenericModule::BoxConsumer, public: true)
+  register(GenericModule::Wrapper(GenericModule::Item), public: true)
+  register(GenericModule::ItemRepository, public: true)
+  register_subclasses(GenericModule::TypedHandler, public: true)
+  register(ShadowModule::Services::UserService, public: true)
+end

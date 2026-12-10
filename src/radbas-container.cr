@@ -32,7 +32,7 @@
 #   *params* and *factory* are mutually exclusive, abstract types need a *factory*.
 # - `autowire(*namespaces)` lets dependencies inside the given namespaces be registered on first use.
 # - `register_subclasses(AbstractType, params: NamedTuple?, public: Bool = false)` registers every concrete,
-#   non-generic subclass of *AbstractType*. Explicit `register` calls take precedence.
+#   non-generic subclass of *AbstractType*. Explicit `register` calls, own or inherited, take precedence.
 #
 # Services are created lazily on the first `get` and then cached, so every container
 # instance holds exactly one instance per service. Configuration errors are reported at compile time.
@@ -91,8 +91,9 @@ abstract class Radbas::Container
     {% raise "[container:register] #{resolved_entry} can not have both params and factory" if !params.nil? && !factory.nil? %}
     {% raise "[container:register] abstract #{resolved_entry} must be registered with a factory" if resolved_entry.abstract? && factory.nil? %}
     {% raise "[container:register] factory for #{resolved_entry} must be a valid call or proc" if !factory.nil? && !(factory.is_a?(Call) || factory.is_a?(ProcLiteral)) %}
+    {% raise "[container:register] factory proc for #{resolved_entry} must not take arguments" if factory.is_a?(ProcLiteral) && !factory.args.empty? %}
     {% ENTRIES[@type] = {} of Nil => Nil unless ENTRIES[@type] %}
-    {% ENTRIES[@type][resolved_entry] = {params: params, factory: factory, public: public} %}
+    {% ENTRIES[@type][resolved_entry] = {params: params, factory: factory, public: public, explicit: true, autowired: false} %}
   end
 
   # register all children of an abstract parent class, expanded in __build once all subclasses are known
@@ -119,14 +120,7 @@ abstract class Radbas::Container
     {% ENTRIES[@type] = {} of Nil => Nil unless ENTRIES[@type] %}
     {% entries = ENTRIES[@type] %}
 
-    # subclasses of registered abstract parents, explicit registrations win
-    {% for group in SUBCLASSES[@type] || [] of Nil %}
-      {% for entry in group[:parent].all_subclasses.select { |cls| cls.class? && !cls.abstract? && cls.type_vars.empty? } %}
-        {% entries[entry] = {params: group[:params], factory: nil, public: group[:public]} unless entries[entry] %}
-      {% end %}
-    {% end %}
-
-    # entries and autowire namespaces of parent containers
+    # entries and autowire namespaces of parent containers, the nearest ancestor wins
     {% inherited_entries = {} of Nil => Nil %}
     {% namespaces = AUTOWIRE[@type] || [] of Nil %}
     {% for ancestor in @type.ancestors %}
@@ -136,6 +130,16 @@ abstract class Radbas::Container
         {% end %}
       {% end %}
       {% namespaces += AUTOWIRE[ancestor] if AUTOWIRE[ancestor] %}
+    {% end %}
+
+    # subclasses of registered abstract parents, explicit registrations (own or inherited) win
+    {% for group in SUBCLASSES[@type] || [] of Nil %}
+      {% for entry in group[:parent].all_subclasses.select { |cls| cls.class? && !cls.abstract? && cls.type_vars.empty? } %}
+        {% inherited = inherited_entries[entry] %}
+        {% unless entries[entry] || (inherited && inherited[:explicit]) %}
+          {% entries[entry] = {params: group[:params], factory: nil, public: group[:public], explicit: false, autowired: false} %}
+        {% end %}
+      {% end %}
     {% end %}
 
     # entries autowired below are appended and visited by this loop as well
@@ -218,24 +222,46 @@ abstract class Radbas::Container
             {% end %}
 
             # resolve the type like the constructor would, innermost namespace wins
+            # for a generic, its name and type args are resolved one by one
             {% dep = nil %}
-            {% if candidate.is_a?(Path) && candidate.names.size == 1 && type_vars[candidate.names[0].stringify] %}
-              {% dep = type_vars[candidate.names[0].stringify] %}
-            {% elsif candidate.is_a?(Path) || candidate.is_a?(Generic) %}
-              {% dep = candidate.resolve? %}
-              {% if candidate.is_a?(Path) && !candidate.global? %}
-                {% for scope in scopes %}
-                  {% scoped = parse_type(scope + "::" + candidate.stringify).resolve? %}
-                  {% dep = scoped if scoped %}
+            {% if candidate.is_a?(Path) || candidate.is_a?(Generic) %}
+              {% parts = candidate.is_a?(Generic) ? [candidate.name] + candidate.type_vars : [candidate] %}
+              {% resolved_parts = [] of Nil %}
+              {% for part in parts %}
+                {% resolved_part = nil %}
+                {% if part.is_a?(Path) && part.names.size == 1 && type_vars[part.names[0].stringify] %}
+                  {% resolved_part = type_vars[part.names[0].stringify] %}
+                {% elsif part.is_a?(Path) || part.is_a?(Generic) %}
+                  {% resolved_part = part.resolve? %}
+                  {% if part.is_a?(Path) && !part.global? %}
+                    {% for scope in scopes %}
+                      {% scoped = parse_type(scope + "::" + part.stringify).resolve? %}
+                      {% resolved_part = scoped if scoped %}
+                    {% end %}
+                  {% end %}
                 {% end %}
+                {% resolved_parts << resolved_part %}
+              {% end %}
+
+              {% if candidate.is_a?(Path) %}
+                {% dep = resolved_parts[0] %}
+              {% else %}
+                {% if resolved_parts.all?(&.is_a?(TypeNode)) %}
+                  {% type_args = resolved_parts[1..].map { |type| name = type.name.stringify; name.starts_with?("(") ? name : "::" + name } %}
+                  {% dep = parse_type("::" + resolved_parts[0].name(generic_args: false).stringify + "(" + type_args.join(", ") + ")").resolve? %}
+                {% end %}
+                {% dep = candidate.resolve? unless dep %}
               {% end %}
             {% end %}
+
+            # autowired entries never replace a default value
+            {% registered = dep && (entries[dep] || inherited_entries[dep]) %}
 
             {% if dep && dep <= ::Radbas::Container && @type <= dep %}
               # inject the container itself
               {% has_value = true %}
               {% value = "self".id %}
-            {% elsif dep && (entries[dep] || inherited_entries[dep]) %}
+            {% elsif registered && !(has_default && registered[:autowired]) %}
               # inject a registered entry
               {% inject = dep %}
             {% elsif has_default %}
@@ -246,7 +272,7 @@ abstract class Radbas::Container
               {% autowire = namespaces.any? { |namespace| dep_name == namespace || dep_name.starts_with?(namespace + "::") } %}
               {% raise "[container:build] #{entry} uses #{dep} which is neither registered nor in autowire path" unless autowire %}
               {% raise "[container:build] autowired #{dep} of #{entry} must not be abstract" if dep.abstract? %}
-              {% entries[dep] = {params: nil, factory: nil, public: false} %}
+              {% entries[dep] = {params: nil, factory: nil, public: false, explicit: false, autowired: true} %}
               {% inject = dep %}
             {% elsif candidate %}
               {% raise "[container:build] dependency #{restriction} of #{entry} could not be resolved, did you require it?" %}

@@ -19,6 +19,7 @@ describe "compile errors" do
     "unresolvable_type"                => "[container:register] Missing could not be resolved",
     "abstract_without_factory"         => "[container:register] abstract A must be registered with a factory",
     "params_and_factory"               => "[container:register] S can not have both params and factory",
+    "factory_arity"                    => "[container:register] factory proc for S must not take arguments",
     "unknown_param"                    => "[container:build] unknown param b for S",
     "multiple_constructors"            => "[container:build] S has multiple constructors",
     "not_autowired"                    => "[container:build] S uses D which is neither registered nor in autowire path",
